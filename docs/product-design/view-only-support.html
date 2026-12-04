@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>View-only support · Design review</title>
+<style>
+:root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#0d1422;color:#f2f6ff}*{box-sizing:border-box}body{max-width:60rem;margin:0 auto;padding:1.5rem}header,section,aside{padding:1.4rem;border:1px solid #334760;border-radius:.8rem;background:#172235;margin:1rem 0}header,.row{display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap}small,p{color:#c8d3e7}h1{font-size:clamp(1.5rem,4vw,2.4rem);line-height:1.15;margin:.4rem 0}h2{font-size:1.2rem}button,select,input{font:inherit;padding:.65rem .85rem;border-radius:.5rem;color:inherit;background:#202f46;border:1px solid #72839b;max-width:100%}button{cursor:pointer}button.primary{background:#245bc0;border-color:#699aff}label{display:grid;gap:.35rem;margin:1rem 0}aside{position:sticky;top:.4rem;background:#292538;border-color:#a993df}dt{font-weight:650}dd{margin:0 0 1rem;color:#c8d3e7}[hidden]{display:none!important}button:focus-visible,select:focus-visible,input:focus-visible,h1:focus-visible{outline:3px solid #92c7ff;outline-offset:3px}footer{border-top:1px solid #334760;margin-top:2rem;padding:1rem 0}footer button{margin:.2rem}.actions{display:flex;gap:.6rem;flex-wrap:wrap}@media(max-width:560px){body{padding:.65rem}section,header,aside{padding:1rem}aside{position:sticky;top:0}button{min-height:44px}}
+</style>
+<header><b>Alliance Command Center</b><small>Design walkthrough · synthetic data</small></header>
+<main>
+<section id="start"><small>Platform / Support / Northstar</small><h1 tabindex="-1">Investigate capture access</h1><p>See which capture methods a collaborator can use in Northstar.</p>
+<form id="setup"><label>Collaborator<select id="subject"><option>Alex Rivera · Leader</option><option>Sam Lee · Leader</option><option>Parker Hill · Member access only</option></select></label><label>Reason visible to the alliance owner<input id="reason" value="Investigating missing screenshot capture" required maxlength="180"></label><button class="primary">Review access</button></form></section>
+<section id="confirm" hidden><small>Northstar / Support access</small><h1 tabindex="-1">Start a view-only session?</h1><p id="summary"></p><p>The owner can see your reason and end access. The session expires in 15 minutes.</p><div class="actions"><button id="auth" class="primary">Simulate fresh sign-in and start</button><button data-page="start">Cancel</button></div></section>
+<div id="active" hidden><aside><div class="row"><strong>View-only support · Northstar</strong><button id="exit">Exit support view</button></div><small id="banner"></small></aside>
+<section><small>Capture Evaluation Results</small><h1 tabindex="-1">Capture methods</h1><p>Current access for the selected collaborator</p><dl><dt>Screenshots</dt><dd id="availability"></dd><dt>Spreadsheet</dt><dd>Available</dd><dt>Manual entry</dt><dd>Available</dd></dl></section></div>
+<section id="end" hidden><h1 tabindex="-1" id="endTitle">Session ended</h1><p id="endMessage"></p><button data-page="start">Return to Support</button></section>
+<section id="owner" hidden><small>Alliance settings / Northstar</small><h1 tabindex="-1">Support access history</h1><p id="history"></p><button id="revoke" hidden>End support access</button><button id="back">Return to operator walkthrough</button></section>
+</main>
+<footer><small>Review scenarios</small><div class="actions"><button id="ownerView">Alliance owner's view</button><button id="expires" hidden>Simulate expiry</button><button id="lost" hidden>Simulate lost permission</button><button id="authFailed" hidden>Simulate failed sign-in</button></div></footer>
+<script>
+const byId = id => document.getElementById(id);
+let active = false, identity = '', reason = '', expiry = '', outcome = '';
+const history = [];
+function page(id) {
+  for (const name of ['start','confirm','active','owner','end']) byId(name).hidden = name !== id;
+  byId('expires').hidden = byId('lost').hidden = id !== 'active';
+  byId('authFailed').hidden = id !== 'confirm';
+  byId(id).querySelector('h1').focus();
+}
+function ended(title, message) {
+  active = false; outcome = title;
+  byId('endTitle').textContent = title; byId('endMessage').textContent = message; page('end');
+}
+function finish(title) {
+  history.push(title);
+  ended(title, 'The operator must start a new session to view capture access again.');
+}
+byId('setup').onsubmit = event => {
+  event.preventDefault();
+  if (!byId('reason').value.trim()) { byId('reason').focus(); return; }
+  identity = byId('subject').value; reason = byId('reason').value.trim();
+  if (byId('subject').selectedIndex === 2) { ended('View unavailable', 'This account has member self-access only. The collaborator capture screen does not apply.'); return; }
+  byId('summary').textContent = 'Operator Casey Morgan will view capture access for ' + identity + ' in Northstar. Reason: ' + reason;
+  page('confirm');
+};
+byId('auth').onclick = () => {
+  active = true;
+  expiry = new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'}).format(Date.now()+15*60000);
+  history.push('Casey Morgan opened capture access for ' + identity + '. Reason: ' + reason + '.');
+  byId('banner').textContent = identity + ' · Operator Casey Morgan · Expires ' + expiry;
+  byId('availability').textContent = byId('subject').selectedIndex === 0 ? 'Available' : 'Unavailable · Outside screenshot pilot';
+  page('active');
+};
+byId('ownerView').onclick = () => {
+  byId('history').textContent = history.length ? history.join(' ') : 'No support sessions recorded.';
+  byId('revoke').hidden = !active; page('owner');
+};
+byId('exit').onclick = () => finish('Operator ended the session');
+byId('revoke').onclick = () => {finish('Alliance owner revoked access'); byId('ownerView').click();};
+byId('expires').onclick = () => finish('Session expired');
+byId('lost').onclick = () => finish('Permission revoked');
+byId('authFailed').onclick = () => ended('Sign-in required', 'Fresh sign-in could not be verified. Try again from Support.');
+byId('back').onclick = () => page(active ? 'active' : outcome ? 'end' : 'start');
+for (const button of document.querySelectorAll('[data-page]')) button.onclick = () => page(button.dataset.page);
+</script></html>
