@@ -4,6 +4,7 @@ import { prisma as db } from "../prisma";
 import { loadIdentityReview, decideMemberIdentity } from "../memberIdentity";
 import { loadMemberAccessReview, decideMemberSelfAccess } from "../memberSelfAccess";
 import { evaluateScreenshot, loadEvaluationContext, ocrEvaluationAvailable, readEvaluationContent, type EvaluationTarget } from "./evaluation";
+import { importJourneyQuery } from "../platform/importJourneys";
 import { getImportLog } from "../platform/importErrors";
 vi.mock("../auth/requirePlatformAdmin", () => ({ requirePlatformAdmin: vi.fn() }));
 import { pilotActivityQuery, pilotError } from "../platform/ocrPilotActivity";
@@ -396,12 +397,27 @@ describe.skipIf(!enabled)("integration: managed OCR evaluation authority and res
     await db.alliance.update({where:{id:allianceId},data:{name:"QA"}});
     const batch: EvaluationTarget = {allianceId,actorId,memberId:null,scope:"batch"};
     vi.spyOn(providerSelection,"evaluationTransport").mockResolvedValue(transport);
-    const attemptIds = [];
+    const importJourneyId = crypto.randomUUID();
+    const attemptIds: string[] = [];
+    const cohort = { allianceId, actorId };
     for (const kind of ["monday","weekly"] as const) {
       const fixture = rankingFixture(kind);
       bytes = await sharp(Buffer.from(fixture.svg)).png().toBuffer();
       vi.mocked(transport.recognize).mockResolvedValue(fixture.recognition);
-      attemptIds.push((await evaluateScreenshot(await input(batch),transport)).id);
+      const upload = { ...await input(batch), importJourneyId };
+      if (kind === "monday") {
+        vi.mocked(transport.recognize).mockRejectedValueOnce(new RecognitionFailure("provider-temporary"));
+        const failed = await evaluateScreenshot(upload, transport);
+        expect(await importJourneyQuery(cohort, null, new Date())).toEqual([{ started: 1, confirmed: 0, retries: 0, unmeasuredScans: 0 }]);
+        // Reselect from a fresh tab with a different proposed journey.
+        const retry = await evaluateScreenshot({ ...upload, requestId: crypto.randomUUID(), importJourneyId: crypto.randomUUID() }, transport);
+        expect(retry.importJourneyId).toBe(importJourneyId);
+        expect(retry.retryOf).toBe(failed.id);
+        expect(await importJourneyQuery(cohort, new Date(retry.createdAt), new Date())).toMatchObject([{ started: 0, confirmed: 0 }]);
+        attemptIds.push(retry.id);
+      } else {
+        attemptIds.push((await evaluateScreenshot(upload, transport)).id);
+      }
     }
     const selection = {allianceId,periodId:"auto",dailyMetric:"auto",weeklyMetric:"auto",attemptIds,week:"2026-11-16",captureDate:"",excluded:[]};
     try {
@@ -414,17 +430,31 @@ describe.skipIf(!enabled)("integration: managed OCR evaluation authority and res
       expect(saves.some(s=>s.status==="fulfilled" && s.value.saved)).toBe(true);
       const receipt = await reviewOrSaveBatch(actorId,selection,decision);
       expect(receipt.comparisons).toHaveLength(6);
+      expect(await importJourneyQuery(cohort, null, new Date())).toEqual([{ started: 1, confirmed: 1, retries: 1, unmeasuredScans: 0 }]);
+      for (const outside of [{ allianceId, actorId: accountId }, { allianceId: "other", actorId }]) {
+        expect(await importJourneyQuery(outside, null, new Date())).toEqual([{ started: 0, confirmed: 0, retries: 0, unmeasuredScans: 0 }]);
+      }
       const log = await getImportLog({ period: "24h", alliance: "QA", method: "screenshot", activity: "all", page: 0, snapshot: false });
       const saved = await db.ocrScoreBatch.findFirstOrThrow({ where: { allianceId } });
       expect(log.rows[0]).toMatchObject({ key: "batch:" + saved.id, reason: "6 scores confirmed", when: saved.savedAt.toISOString() });
       expect(log.rows.filter(r => r.key === "batch:" + saved.id)).toHaveLength(1);
-      for (const id of attemptIds) expect(log.rows.find(r => r.key === "scan:" + id)?.reason).toBe("Scan · Ready for review");
+      expect(log.rows.find(r => r.key === "scan:" + attemptIds[0])?.reason).toBe("User retry · Ready for review");
+      expect(log.rows.find(r => r.key === "scan:" + attemptIds[1])?.reason).toBe("Scan · Ready for review");
       expect(await db.metricPeriod.count({where:{allianceId}})).toBe(1);
       expect(await db.metricPeriodMetric.count({where:{period:{allianceId},weight:0,required:false}})).toBe(2);
       expect(await db.memberMetricEntry.count({where:{periodId:receipt.periodId}})).toBe(6);
       expect(await db.metric.findMany({where:{allianceId},select:{observationGrain:true,memberPeriodRollup:true}})).toEqual(expect.arrayContaining([
         {observationGrain:"DAILY_OBSERVATION",memberPeriodRollup:"SUM"}, {observationGrain:"PERIOD_VALUE",memberPeriodRollup:"LATEST"}
       ]));
+      for (const kind of ["tuesday","missing"] as const) {
+        const fixture = rankingFixture(kind);
+        bytes = await sharp(Buffer.from(fixture.svg)).png().toBuffer();
+        vi.mocked(transport.recognize).mockResolvedValue(fixture.recognition);
+        const upload = await input(batch);
+        const attempt = await evaluateScreenshot(kind === "tuesday" ? { ...upload, importJourneyId } : upload, transport);
+        expect(attempt.importJourneyId).toBe(kind === "tuesday" ? upload.requestId : null);
+      }
+      expect(await importJourneyQuery(cohort, null, new Date())).toEqual([{ started: 2, confirmed: 1, retries: 1, unmeasuredScans: 1 }]);
     } finally {
       await db.ocrScoreSource.deleteMany({where:{attemptId:{in:attemptIds}}});
       await db.memberMetricEntry.deleteMany({where:{allianceMember:{allianceId}}});
