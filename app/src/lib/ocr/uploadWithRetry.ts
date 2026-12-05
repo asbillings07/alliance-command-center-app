@@ -21,5 +21,5 @@ export async function uploadWithRetry(endpoint: string, form: FormData, options:
   const retry = await post();
   const result = await retry.json();
   if (!retry.ok) throw Object.assign(new Error(result.error || "The retry did not complete."), { outcome: result.outcome });
-  return result;
+  return attempt.newJourney ? { ...result, newJourney: true } : result;
 }

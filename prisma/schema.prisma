@@ -116,6 +116,8 @@ model OcrPendingRequest {
 }
 
 model OcrEvaluationAttempt {
+  // Scoped by the authenticated actor and alliance. Legacy scans stay unmeasured.
+  importJourneyId String? @db.Uuid
   pendingRequests OcrPendingRequest[]
   acceptedSources OcrScoreSource[]
   id String @id
@@ -147,6 +149,7 @@ model OcrEvaluationAttempt {
   outcome String?
 
   @@unique([actorUserId, requestId])
+  @@index([allianceId, actorUserId, importJourneyId, createdAt], map: "ocr_import_journey_idx")
   @@index([allianceId, memberId, createdAt])
   @@index([actorUserId, createdAt])
 }

@@ -17,7 +17,7 @@ import { uploadWithRetry } from "@/app/src/lib/ocr/uploadWithRetry";
 import { isDenseRecognition, recognitionFailureMessage } from "@/app/src/lib/ocr/recognitionFailure";
 import { allianceRejectionMessage, isAllianceRejection, allianceBatchNotice } from "@/app/src/lib/ocr/allianceEvidence";
 
-type Attempt = { firstAttemptAt?: string; firstRequestId?: string; sourceFilename: string | null; ownRequestId?: string | null; retryable?: boolean; id: string; status: string; createdAt: string; actorName: string; actorRole: string; outcome?: string | null };
+type Attempt = { importJourneyId?: string | null; firstAttemptAt?: string; firstRequestId?: string; sourceFilename: string | null; ownRequestId?: string | null; retryable?: boolean; id: string; status: string; createdAt: string; actorName: string; actorRole: string; outcome?: string | null };
 type Result = { attempt: Attempt; batchReview: RankingReview; contextChanged: boolean };
 type Item = { needsOriginal?: boolean; requestId: string; file: File | null; state: "queued" | "reading" | "retrying" | "ready" | "failed" | "blocked"; error?: string; outcome?: string; attemptId?: string; result?: Result };
 type Props = { destination?: BatchDestination; allianceId: string; initial: { contextKey: string; processingConsentId: number | null; allianceName: string; server: string; members: RosterMember[]; attempts: Attempt[] }; synthetic: boolean; qaSettings?: QaAllianceSettingsData | null };
@@ -46,6 +46,7 @@ export function LeaderBatchReview({ allianceId, initial, synthetic, qaSettings, 
   const [needsReviewOnly, setNeedsReviewOnly] = useState(false);
   const [sourcePicks, setPicks] = useState<string[]>([]);
   const [excludedSources, setExcludedSources] = useState<string[]>([]); const [reviewed, setReviewed] = useState(false);
+  const journey = useRef<string | null>(null);
   const cancel = useRef(false); const active = useRef(true);
   const replacementPicker = useRef<HTMLInputElement>(null);
   const replacementTarget = useRef<string | undefined>(undefined);
@@ -125,6 +126,10 @@ export function LeaderBatchReview({ allianceId, initial, synthetic, qaSettings, 
   async function scan(retry?: {attempt: Attempt; card?: Item; file: File; fromPicker?: boolean}) {
     if (busy || (retry ? !retry.attempt.retryable : !queued.length)) return;
     if (retry && !retry.card && items.length >= 20) { setMessage("Remove a screenshot or clear this review before retrying."); return; }
+    // All fresh files in this capture share a key. History retries keep the
+    // original server-recorded key even when started in a different tab.
+    let scanJourney = journey.current ?? retry?.attempt.importJourneyId ?? crypto.randomUUID();
+    journey.current = scanJourney;
     const retryItem: Item | undefined = retry && {requestId:crypto.randomUUID(), file:retry.file, state:"reading", attemptId:retry.attempt.id};
     const selected = retryItem ? [retryItem] : queued;
     let nextItems = items;
@@ -147,10 +152,16 @@ export function LeaderBatchReview({ allianceId, initial, synthetic, qaSettings, 
         form.set("sourceFilename", item.file!.name);
         if (retry) form.set("retryOf", retry.attempt.id);
         form.set("requestId", item.requestId);
+        form.set("importJourneyId", scanJourney);
         form.set("contextKey", initial.contextKey); form.set("processingConsentId", String(initial.processingConsentId));
         const attempt = await uploadWithRetry(endpoint, form, {
           onRetry: () => update(item.requestId, { state: "retrying" }), cancelled: () => cancel.current || !active.current,
         });
+        if (attempt.importJourneyId && (attempt.newJourney || (item === selected[0] && attempt.retryOf
+          && !items.some(row => row.attemptId && row !== retry?.card)))) {
+          scanJourney = attempt.importJourneyId;
+          journey.current = scanJourney;
+        }
         update(item.requestId, { attemptId: attempt.id });
         if (isAllianceRejection(attempt)) {
           update(item.requestId, { file: null, state: "blocked", outcome: attempt.outcome, error: allianceRejectionMessage(attempt.outcome) });
@@ -199,6 +210,7 @@ export function LeaderBatchReview({ allianceId, initial, synthetic, qaSettings, 
     try {
       const result = await read(attempt.id);
       if (!active.current) return;
+      journey.current ??= result.attempt.importJourneyId ?? null;
       nextItems = items.some(p => p.attemptId === attempt.id || p.result?.attempt.id === attempt.id) ? items
         : [...items, { requestId: attempt.id, attemptId: attempt.id, file: null, state: "ready", result }];
       invalidate(); setItems(nextItems);
@@ -259,12 +271,12 @@ export function LeaderBatchReview({ allianceId, initial, synthetic, qaSettings, 
         {item.state === "failed" && !isDenseRecognition(item.outcome) && attempt?.retryable && <div className="mt-3 space-y-2">
             <Button variant="secondary" disabled={busy} onClick={() => retryScan(attempt,item)}>Retry scan</Button>
           </div>}
-        {!busy && (item.state === "failed" || item.state === "queued" || item.state === "blocked") && <div className="mt-3"><Button variant="secondary" onClick={() => {setItems(previous => previous.filter(p => p.requestId !== item.requestId)); invalidate();}}>Remove screenshot {index + 1} from review</Button></div>}
+        {!busy && (item.state === "failed" || item.state === "queued" || item.state === "blocked") && <div className="mt-3"><Button variant="secondary" onClick={() => {if (items.length === 1) journey.current = null; setItems(previous => previous.filter(p => p.requestId !== item.requestId)); invalidate();}}>Remove screenshot {index + 1} from review</Button></div>}
         {item.result && <div className="mt-3"><Button variant="secondary" onClick={() => setSource({ result: item.result!, title: `Screenshot ${index + 1}` })}>View screenshot {index + 1}</Button></div>}
       </li>;})}</ol>}
       {items.length > 0 && <div className="flex flex-wrap justify-end gap-3"><Button disabled={busy || !queued.length} onClick={() => scan()}>{busy ? "Reading screenshots…" : `Read ${queued.length || "selected"} screenshots`}</Button>
         {scanning ? <Button variant="secondary" onClick={() => { cancel.current = true; setMessage("Stopping after the current image. A scan already sent cannot be recalled."); }}>Stop after this image</Button>
-          : <Button variant="secondary" disabled={busy || !items.length} onClick={() => { setItems([]); setSource(null); setExcludedSources([]); invalidate(); setMessage("Review cleared. Retained scans remain in upload history."); }}>Clear review</Button>}</div>}
+          : <Button variant="secondary" disabled={busy || !items.length} onClick={() => { journey.current = null; setItems([]); setSource(null); setExcludedSources([]); invalidate(); setMessage("Review cleared. Retained scans remain in upload history."); }}>Clear review</Button>}</div>}
     </div></Card.Body></Card>
     {results.length > 0 && <Card><Card.Body><section aria-labelledby="batch-review-heading"><h2 id="batch-review-heading" className="text-lg font-semibold">Review &amp; confirm import</h2>
       <h3 className="mt-4 font-semibold">Scoring dates</h3>
@@ -338,7 +350,7 @@ export function LeaderBatchReview({ allianceId, initial, synthetic, qaSettings, 
         }}>Finish recognition review</Button></div>
         {reviewed && <><p className="mt-3 text-primary-light">{destination ? "Recognition reviewed" : "Recognition reviewed · No scores saved"}</p>
           {destination && results.some(r => r.batchReview.context.kind === "today") && <p className="mt-2">Today’s Duel is available for progress review. Use the selected Daily Rank or Weekly Rank screen to save scores.</p>}
-          {destination && !results.some(r => r.batchReview.context.kind === "today") && <BatchConfirmation destination={destination} daily={chosen.some(g => !g.row.window?.startsWith("week:"))} weekly={chosen.some(g => g.row.window?.startsWith("week:"))}
+          {destination && !results.some(r => r.batchReview.context.kind === "today") && <BatchConfirmation onSaved={() => { journey.current = null; }} destination={destination} daily={chosen.some(g => !g.row.window?.startsWith("week:"))} weekly={chosen.some(g => g.row.window?.startsWith("week:"))}
             selection={{ allianceId, periodId: destination.periodId, week, captureDate, attemptIds: results.map(r => r.attempt.id), excluded, sourcePicks }} />}</>}</div>}
     </section></Card.Body></Card>}
     {qaSettings && <QaAllianceSettings key={qaSettings.identityVersion} allianceId={allianceId} initial={qaSettings} disabled={busy} />}

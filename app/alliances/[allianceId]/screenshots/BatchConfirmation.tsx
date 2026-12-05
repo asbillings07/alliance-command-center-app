@@ -10,7 +10,8 @@ import { checkBatch } from "./batchAction";
 
 export type BatchDestination = { periodId: string; name: string; periods?: {id:string; name:string}[]; metrics: { id: string; name: string; daily: boolean }[] };
 type Review = NonNullable<Awaited<ReturnType<typeof checkBatch>>["review"]>;
-export function BatchConfirmation({ destination, daily, weekly, selection }: {
+export function BatchConfirmation({ destination, daily, weekly, selection, onSaved }: {
+  onSaved?: () => void;
   destination: BatchDestination; daily: boolean; weekly: boolean; selection: Omit<BatchSelection, "dailyMetric" | "weeklyMetric">;
 }) {
   const [dailyMetric, setDaily] = useState("auto"), [weeklyMetric, setWeekly] = useState("auto");
@@ -86,7 +87,7 @@ export function BatchConfirmation({ destination, daily, weekly, selection }: {
           reportImportIssue(selection.allianceId, "screenshot", "save_unconfirmed");
           return { error: result.error ?? "Could not confirm the save. Review the batch again." };
         }
-        setReview(result.review); router.refresh();
+        setReview(result.review); onSaved?.(); router.refresh();
       }} />}
   </section>;
 }

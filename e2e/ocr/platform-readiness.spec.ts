@@ -19,6 +19,8 @@ test("only a Platform admin sees release evidence and QA scan totals", async ({ 
     for (const width of [320, 820, 1280]) {
       await page.setViewportSize({ width, height: 900 });
       await expect(page.getByRole("heading", { name: "OCR release readiness" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Imports ending in confirmed scores" })).toBeVisible();
+      await expect(page.getByText("QA test imports · excluded from the real cohort")).toBeVisible();
       await expect(page.getByText("Not enough evidence", { exact: true })).toHaveCount(2);
       await expect(page.getByText(/All \d+ reserved scan attempts/)).toBeVisible();
       const detail = page.locator("details").filter({ hasText: "Silent critical errors" });

@@ -113,7 +113,7 @@ export async function loadEvaluationContext(target: EvaluationTarget) {
       attempts: attempts.filter(a => !grouped.has(a.id)).slice(0, 20).map(a => ({
         firstAttemptAt: grouped.get(a.retryOf ?? "")?.createdAt.toISOString(),
         firstRequestId: a.actorUserId === target.actorId ? grouped.get(a.retryOf ?? "")?.requestId : undefined,
-        ...auditView(a),
+        ...auditView(a, target.actorId),
         ownRequestId: a.actorUserId === target.actorId ? a.requestId : null,
         retryable: target.scope === "batch" && a.status === "FAILED" && !isAllianceRejection(a) && !isDenseRecognition(a.outcome)
           && a.actorUserId === target.actorId && a.expiresAt > new Date() && a.contextKey === current.contextKey
@@ -130,8 +130,8 @@ export function batchWriteContext(tx: Tx, target: EvaluationTarget) {
   return context(tx, target);
 }
 
-function auditView(attempt: OcrEvaluationAttempt) {
-  return { id: attempt.id, createdAt: attempt.createdAt.toISOString(), expiresAt: attempt.expiresAt.toISOString(),
+function auditView(attempt: OcrEvaluationAttempt, actorId: string) {
+  return { id: attempt.id, importJourneyId: attempt.actorUserId === actorId ? attempt.importJourneyId : null, createdAt: attempt.createdAt.toISOString(), expiresAt: attempt.expiresAt.toISOString(),
     sourceFilename: attempt.sourceFilename, actorName: attempt.actorName, actorRole: attempt.actorRole, playerName: attempt.playerName,
     status: attempt.status, outcome: attempt.outcome, retryOf: attempt.retryOf };
 }
@@ -157,11 +157,13 @@ function uploadBasename(value?: string): string | null {
 }
 
 export async function evaluateScreenshot(input: EvaluationTarget & {
-  requestId: string; contextKey: string; bytes: Uint8Array; processingConsentId: number; retryOf?: string; automaticRetry?: boolean; sourceFilename?: string; clientBuild?: string | null;
+  importJourneyId?: string; requestId: string; contextKey: string; bytes: Uint8Array; processingConsentId: number; retryOf?: string; automaticRetry?: boolean; sourceFilename?: string; clientBuild?: string | null;
 }, transport: OcrTransport) {
   requireOcrEvaluation(input.allianceId);
   if (!Number.isSafeInteger(input.processingConsentId) || input.processingConsentId < 1) throw new OcrEvaluationError("Reload to review your OCR processing preference.");
-  if (!/^[a-f0-9-]{36}$/i.test(input.requestId) || input.contextKey.length > 1500) throw new OcrEvaluationError("Reload this review before uploading.");
+  const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+  if (!uuid.test(input.requestId) || input.contextKey.length > 1500) throw new OcrEvaluationError("Reload this review before uploading.");
+  if (input.importJourneyId && !uuid.test(input.importJourneyId)) throw new OcrEvaluationError("Reload this review before uploading.");
   if (input.automaticRetry && !input.retryOf) throw new OcrEvaluationError("Choose the original scan to retry.");
   if (input.retryOf && ((input.scope !== "batch" && !input.automaticRetry) || !/^[a-f0-9-]{36}$/i.test(input.retryOf))) throw new OcrEvaluationError("Choose a failed ranking screenshot.");
   await unchanged(input, input.contextKey, input.processingConsentId);
@@ -210,6 +212,8 @@ export async function evaluateScreenshot(input: EvaluationTarget & {
       if (child) return reuse(child);
     }
     let retryOf = parent?.id ?? null;
+    let importJourneyId = input.scope === "batch" ? input.importJourneyId ?? null : null;
+    if (parent) importJourneyId = parent.importJourneyId;
     if (input.scope === "batch") {
       const duplicate = await tx.ocrEvaluationAttempt.findFirst({ where: { allianceId: input.allianceId, memberId: null,
         actorUserId: input.actorId, sourceDigest: image.digest, contextKey: current.contextKey, processingConsentId: input.processingConsentId,
@@ -218,8 +222,16 @@ export async function evaluateScreenshot(input: EvaluationTarget & {
         if (parent || duplicate.status !== "FAILED" || isAllianceRejection(duplicate)) return reuse(duplicate);
         // A new request for a failed file starts another attempt in the same history.
         retryOf = duplicate.id;
+        importJourneyId = duplicate.importJourneyId;
       }
     }
+    // Reopening saved evidence is free. If a fresh upload follows a completed
+    // journey, it starts another task rather than enlarging an old numerator.
+    if (!retryOf && importJourneyId && await tx.ocrEvaluationAttempt.findFirst({
+      where: { allianceId: input.allianceId, actorUserId: input.actorId, importJourneyId,
+        acceptedSources: { some: { entry: { ocrBatch: { actorId: input.actorId, allianceId: input.allianceId } } } } },
+      select: { id: true },
+    })) importJourneyId = input.requestId;
     const now = new Date(); const since = new Date(now); since.setUTCHours(0, 0, 0, 0);
     if (await tx.ocrEvaluationAttempt.count({ where: { actorUserId: input.actorId, createdAt: { gte: since } } }) >= 20) {
       throw new OcrEvaluationError("Your 20-scan daily evaluation limit has been reached. You can still review earlier scans.");
@@ -230,7 +242,7 @@ export async function evaluateScreenshot(input: EvaluationTarget & {
       data: { ...(testAllowance && { reservedMicros: { increment: OCR_RESERVATION_MICROS }, attempts: { increment: 1 } }), storedBytes: { increment: image.bytes.length } } });
     if (reserved.count !== 1) throw new OcrEvaluationError("Screenshot scanning is paused. You can still use manual entry or spreadsheets where you have access.");
     const attempt = await tx.ocrEvaluationAttempt.create({ data: {
-      id: randomUUID(), requestId: input.requestId, retryOf, automaticRetry: input.automaticRetry === true, allianceId: input.allianceId, memberId: current.memberId,
+      id: randomUUID(), requestId: input.requestId, importJourneyId, retryOf, automaticRetry: input.automaticRetry === true, allianceId: input.allianceId, memberId: current.memberId,
       actorUserId: input.actorId, actorName: current.actorName, actorRole: current.actorRole,
       playerName: current.playerName, allianceName: current.allianceName, server: current.server,
       contextKey: current.contextKey, sourceDigest: image.digest, processingVersion: OCR_VERSION,
@@ -241,7 +253,10 @@ export async function evaluateScreenshot(input: EvaluationTarget & {
     } });
     return { attempt, dispatched: true };
   });
-  if (!admitted.dispatched) return auditView(admitted.attempt);
+  function uploadResult(row: OcrEvaluationAttempt) {
+    return { ...auditView(row, input.actorId), newJourney: row.importJourneyId === input.requestId && row.importJourneyId !== input.importJourneyId };
+  }
+  if (!admitted.dispatched) return uploadResult(admitted.attempt);
   const attempt = admitted.attempt;
   let failureStage = "allowance";
   try {
@@ -274,7 +289,7 @@ export async function evaluateScreenshot(input: EvaluationTarget & {
         ? { status: "READY", outcome: "recognition-ready" }
         : { status: "FAILED", outcome: `alliance-${allianceEvidence}` } });
     });
-    return auditView(complete);
+    return uploadResult(complete);
   } catch (error) {
     // Never log provider errors: they may contain image bytes or recognized text.
     const outcome = `processing-failed:${error instanceof RecognitionFailure ? error.reason : failureStage}`;
@@ -282,10 +297,10 @@ export async function evaluateScreenshot(input: EvaluationTarget & {
     if (failed.count === 1 && outcome === temporaryServiceOutcome && !attempt.retryOf) {
       // This response alone schedules the retry. History and duplicate requests
       // return the plain audit record and can never schedule a second dispatch.
-      return { ...auditView({ ...attempt, status: "FAILED", outcome }), retryOnce: true };
+      return { ...uploadResult({ ...attempt, status: "FAILED", outcome }), retryOnce: true };
     }
-    if (failed.count === 1 && input.scope === "batch" && isDenseRecognition(outcome)) return auditView({ ...attempt, status: "FAILED", outcome });
-    if (input.automaticRetry && error instanceof RecognitionFailure) return auditView({ ...attempt, status: "FAILED", outcome });
+    if (failed.count === 1 && input.scope === "batch" && isDenseRecognition(outcome)) return uploadResult({ ...attempt, status: "FAILED", outcome });
+    if (input.automaticRetry && error instanceof RecognitionFailure) return uploadResult({ ...attempt, status: "FAILED", outcome });
     if (error instanceof OcrEvaluationError) throw error;
     const detail = recognitionFailureMessage(outcome);
     if (detail) throw new OcrEvaluationError(detail, outcome);
@@ -336,7 +351,7 @@ export async function readEvaluationContent(target: EvaluationTarget, id: string
   if (current.allianceName !== attempt.allianceName || current.server !== attempt.server) {
     throw new OcrEvaluationError("The alliance identity changed since this scan. Start a new review with the current alliance details. No results were added.");
   }
-  return { recognition, batchReview: target.scope === "batch" ? reviewRanking(recognition, current.members) : null, review: reviewDailyVs(recognition, attempt.playerName), attempt: auditView(attempt),
+  return { recognition, batchReview: target.scope === "batch" ? reviewRanking(recognition, current.members) : null, review: reviewDailyVs(recognition, attempt.playerName), attempt: auditView(attempt, target.actorId),
     capturedTarget: { playerName: attempt.playerName, allianceName: attempt.allianceName, server: attempt.server },
     contextChanged: current.contextKey !== attempt.contextKey };
 }

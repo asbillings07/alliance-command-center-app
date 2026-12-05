@@ -7,6 +7,8 @@ import { getQaWordSnapshot } from "@/app/src/lib/platform/qaWordSnapshot";
 import { parseActivityPeriod } from "@/app/src/lib/platform/activityPeriod";
 import { PilotActivity } from "./PilotActivity";
 
+import { ImportJourneys } from "./ImportJourneys";
+
 const criteria = [
   ["Usable imports", "Count user-confirmed imports, including corrections, among settled journeys. Keep failed, abandoned and open work distinct. Protected QA confirmations are counted separately below."],
   ["Silent critical errors", "Check player identity, alliance, reporting period and score against a consented human-reviewed sample. Audited counts and unresolved findings are unavailable."],
@@ -27,6 +29,7 @@ export default async function OcrReadinessPage({ searchParams }: { searchParams:
       <Link href="/platform/overview" className="text-sm text-primary hover:underline">Platform overview</Link>
       <h2 className="text-2xl font-bold">WORD OCR pilot</h2>
       {snapshot && <p className="rounded-lg border border-border bg-surface p-3">QA preview · WORD activity as of <LocalTimestamp value={snapshot.capturedAt} /></p>}
+      {!snapshot && <ImportJourneys period={period} />}
       <p>All-time activity for the selected account in WORD.</p>
       <dl className="grid gap-3 sm:grid-cols-2">
         {([["Uploads", scans - retries], ["Scan attempts", scans], ["Retries included in attempts", retries], ["Failed attempts", failures], ["Confirmed score batches", saves], ["Confirmed scores", confirmedScores]] as const).map(([label, value]) =>
@@ -49,6 +52,7 @@ export default async function OcrReadinessPage({ searchParams }: { searchParams:
       <h2 className="mt-3 text-2xl font-bold text-text-primary">OCR release readiness</h2>
       <p className="mt-2 text-text-secondary">The first planned pilot is WORD. The largest evidence gap is the time it takes a member or leader to confirm a correct, saved import.</p>
     </header>
+    <ImportJourneys period={period} />
     <section aria-label="Release decisions" className="grid gap-3 md:grid-cols-2">
       {[
         ["Opt-in public beta", "About 100 settled journeys across at least 3 alliances, 90% usable imports, median completion within half the manual time, and no unresolved silent critical errors in an audited sample."],
@@ -61,7 +65,7 @@ export default async function OcrReadinessPage({ searchParams }: { searchParams:
     </section>
     <section aria-labelledby="criteria" className="space-y-2">
       <h3 id="criteria" className="text-lg font-semibold">Real cohort evidence</h3>
-      <p className="text-sm text-text-secondary">The real cohort has no measured journey denominator or observation window yet. QA scans are excluded from both decisions.</p>
+      <p className="text-sm text-text-secondary">This preview measures QA imports separately. Only real cohort evidence contributes to release decisions.</p>
       {criteria.map(([name, detail]) => <details key={name} className="rounded-lg border border-border bg-surface px-4">
         <summary className="cursor-pointer py-3 font-medium">{name}</summary>
         <p className="pb-4 text-sm text-text-secondary">{detail}</p>
